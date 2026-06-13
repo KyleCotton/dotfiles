@@ -10,7 +10,7 @@
 	P = pull
 	co = checkout
 	b = branch
-	fix = !"git c --fixup=$(git-commit-select-interactive)"
+	fix = !"git c --fixup=$(git-commit-select-interactive) && git-commit-copy-head"
 
 [init]
 	defaultBranch = main
