@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolve this script's own real location so the dx crate is found regardless
+# of where the dotfiles repo was cloned. `~/bin` is itself a stow-created
+# symlink to `scripts/bin`, so `readlink -f` must follow that link back to
+# the real clone rather than assuming a fixed path.
+script_dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+dx_manifest="$script_dir/../../dx/Cargo.toml"
+
+exec cargo run --quiet --release --manifest-path "$dx_manifest" -- "$@"

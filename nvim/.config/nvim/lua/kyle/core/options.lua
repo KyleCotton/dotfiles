@@ -70,3 +70,5 @@ vim.api.nvim_create_autocmd('TextYankPost', {
   pattern = '*',
 })
 
+-- Re-read files that have been modified outside of nvim
+vim.o.autoread = true
