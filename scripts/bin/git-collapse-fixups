@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""
+Collapse nested git fixup commits down to a single level.
+
+`git absorb` creates `fixup!` commits by blaming each staged hunk against the
+commit that last touched those lines. If a previous (un-squashed) `fixup!`
+commit is still in history, a new edit to the same lines is blamed against that
+fixup, producing a nested `fixup! fixup! <subject>` commit. These collapse
+correctly under `rebase --autosquash`, but the stacked prefixes are noisy and
+obscure which real commit a fixup targets.
+
+Given a base, this rewords every nested fixup in `<base>..HEAD` back down to a
+single `fixup!` prefix so it points straight at the real commit, while
+leaving the fixups un-squashed for review.
+
+    git-collapse-fixups --collapse [COMMIT]   # COMMIT defaults to HEAD's parent
+
+The reword is performed with a non-interactive `git rebase`, re-invoking this
+script as git's sequence editor (`--rebase-todo`, flips nested fixups to
+`reword`) and commit message editor (`--commit-msg`, collapses the subject).
+Those two flags are internal and hidden from `--help`.
+"""
+import os
+import re
+import sys
+import shlex
+import subprocess
+
+from argparse import ArgumentParser, SUPPRESS
+
+from typing import List, Optional
+
+
+# A run of two or more stacked `fixup! ` prefixes.
+PREFIX_STACK: re.Pattern = re.compile(r"(fixup!\s+)(fixup!\s+)+")
+
+
+def git(*args: str, env: Optional[dict] = None) -> str:
+    """Run a git command, exiting with its stderr on failure."""
+    result = subprocess.run(["git", *args], text=True, capture_output=True, env=env)
+    if result.returncode != 0:
+        sys.stderr.write(result.stderr)
+        sys.exit(result.returncode)
+    return result.stdout
+
+
+def collapse(text: str) -> Optional[str]:
+    """Collapse any run of 2+ stacked fixup! prefixes to the first one.
+
+    Works on a raw rebase todo line or a commit message alike. Returns the
+    rewritten text, or None when there is nothing to collapse.
+    """
+    collapsed: str = PREFIX_STACK.sub(lambda m: m.group(1), text)
+    return collapsed if collapsed != text else None
+
+
+def rewrite_todo(path: str) -> None:
+    """Sequence-editor mode: flip `pick` to `reword` for nested fixups.
+
+    git invokes this on the rebase todo list. Each `pick <sha> <subject>` whose
+    subject is a nested fixup is switched to `reword` so git will later open the
+    message editor (`rewrite_message`) for it.
+    """
+    with open(path) as f:
+        lines: List[str] = f.readlines()
+
+    for i, line in enumerate(lines):
+        parts = line.split(maxsplit=1)
+        if parts and parts[0] in ("pick", "p") and collapse(line):
+            lines[i] = "reword" + line[len(parts[0]):]
+
+    with open(path, "w") as f:
+        f.writelines(lines)
+
+
+def rewrite_message(path: str) -> None:
+    """Commit-message-editor mode: collapse the subject line in place."""
+    with open(path) as f:
+        lines: List[str] = f.readlines()
+
+    for i, line in enumerate(lines):
+        if not line.strip() or line.startswith("#"):
+            continue
+        collapsed: Optional[str] = collapse(line.rstrip("\n"))
+        if collapsed:
+            lines[i] = f"{collapsed}\n"
+        break
+
+    with open(path, "w") as f:
+        f.writelines(lines)
+
+
+def has_nested(base: str) -> bool:
+    """True if any commit in `base..HEAD` has a nested fixup subject."""
+    log: str = git("log", "--format=%s", f"{base}..HEAD")
+    return any(collapse(subject) for subject in log.splitlines())
+
+
+def reword_nested(base: str) -> None:
+    """Collapse nested fixups in `base..HEAD` via a non-interactive rebase.
+
+    Re-invokes this script as git's two editors: `--rebase-todo` flips nested
+    fixups to `reword`, then `--commit-msg` collapses each subject in place.
+    """
+    if not has_nested(base):
+        return
+
+    me: str = shlex.quote(os.path.realpath(__file__))
+    env: dict = os.environ.copy()
+    env["GIT_SEQUENCE_EDITOR"] = f"{me} --rebase-todo"
+    env["GIT_EDITOR"] = f"{me} --commit-msg"
+    git("rebase", "--interactive", "--autostash", base, env=env)
+
+
+def cli() -> ArgumentParser:
+    """Build the command line parser."""
+    parser = ArgumentParser(
+        prog="git-collapse-fixups",
+        description="Collapse nested git fixup! commits down to a single level.",
+    )
+
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--collapse",
+        nargs="?",
+        const=True,
+        default=None,
+        metavar="COMMIT",
+        help="collapse nested fixups in COMMIT..HEAD (default: HEAD's parent)",
+    )
+
+    # Internal hooks: git re-invokes this script as its editors during the
+    # rebase. Hidden from --help.
+    mode.add_argument("--rebase-todo", metavar="PATH", help=SUPPRESS)
+    mode.add_argument("--commit-msg", metavar="PATH", help=SUPPRESS)
+
+    return parser
+
+
+
+def main() -> None:
+    args = cli().parse_args()
+
+    # Internal re-invocations as git's editors during the rebase.
+    if args.rebase_todo:
+        return rewrite_todo(args.rebase_todo)
+    if args.commit_msg:
+        return rewrite_message(args.commit_msg)
+
+    if args.collapse is not None:
+        base: str = args.collapse if args.collapse is not True else git("rev-parse", "HEAD~1").strip()
+        return reword_nested(base)
+
+
+if __name__ == "__main__":
+    main()
