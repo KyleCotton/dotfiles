@@ -69,20 +69,13 @@ def rewrite_todo(path: str) -> None:
     message editor (`rewrite_message`) for it.
     """
     todo: Path = Path(path)
-    lines: list[str] = todo.read_text().splitlines()
 
-    rewritten: list[str] = []
-
-    for line in lines:
-        if not (match := TODO_LINE.match(line)):
-            continue
-
-        command, sha, subject = match.groups()
-
-        if command == "pick" and rewrite_subject(subject):
-            rewritten.append(f"reword {sha} {subject}")
-        else:
-            rewritten.append(line)
+    rewritten: list[str] = [
+        line.replace("pick", "reword", 1)
+        if line.startswith("pick ") and rewrite_subject(line)
+        else line
+        for line in todo.read_text().splitlines()
+    ]
 
     todo.write_text("\n".join(rewritten))
 
@@ -94,7 +87,10 @@ def rewrite_message(path: str) -> None:
     subject, *rest = msg.read_text().splitlines()
 
     if not (rewritten := rewrite_subject(subject)):
-        raise RuntimeError(f"we are rewriting {subject} but it has not been modified")
+        raise RuntimeError(
+            f"we are rewriting {subject} but it should not have been marked "
+            "for a reword"
+        )
 
     msg.write_text("\n".join([rewritten] + rest))
 
