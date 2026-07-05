@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+"""
+Run `git absorb`, then correct any fixup commits it blamed onto each other.
+
+`git absorb` blames each hunk against whichever commit last touched those
+lines. That's normally the real commit a review comment is about, but once a
+fixup already exists for a line, a later edit to the same line gets blamed
+onto that *fixup commit* instead of the true original — producing a
+fixup-of-a-fixup chain such as:
+
+    fixup! f9652f61b1199748c374136d3f01b95e2135f02c
+    fixup! feat(parser): library skeleton
+
+Both still autosquash correctly, but the first subject no longer tells a
+reviewer what it actually addresses. This walks each newly created fixup back
+through any number of such levels to the true non-fixup root commit, and
+rewords the subject to name that root directly, then copies the resulting
+short SHA(s) to the clipboard (comma-separated, oldest first, if more than
+one) ready to paste onto a PR.
+
+Only commits created by *this* invocation's `git absorb` call are touched;
+pre-existing chains are left alone. Rewriting is done with `git commit-tree`
+plumbing rather than an interactive rebase, since only commit messages change
+(never tree content or ordering).
+
+    git-absorb-fixups [ABSORB_ARGS...]   # passed through to `git absorb`
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+from argparse import ArgumentParser, REMAINDER
+from dataclasses import dataclass
+
+# `fixup!`/`squash!` subject prefixes are git's own convention (see
+# `git commit --fixup`/`--squash` and `rebase --autosquash`), not something
+# `git absorb` invented - it's what lets autosquash find and reorder these
+# commits next to their target automatically.
+FIXUP_PREFIX_RE: re.Pattern = re.compile(r"^(?:fixup|squash)!\s+(.*)$")
+FIELD_SEP: str = "\x1f"
+COMMIT_INFO_FORMAT: str = FIELD_SEP.join(
+    ["%T", "%P", "%an", "%ae", "%ad", "%cn", "%ce", "%cd", "%s", "%b"]
+)
+
+
+def git(*args: str, env: dict | None = None) -> str:
+    """Run a git command, exiting with its stderr on failure."""
+    result = subprocess.run(["git", *args], text=True, capture_output=True, env=env)
+    if result.returncode != 0:
+        sys.stderr.write(result.stderr)
+        sys.exit(result.returncode)
+    return result.stdout
+
+
+def git_try(*args: str) -> str | None:
+    """Run a git command, returning None instead of exiting on failure."""
+    result = subprocess.run(["git", *args], text=True, capture_output=True)
+    return result.stdout if result.returncode == 0 else None
+
+
+def die(message: str) -> None:
+    sys.stderr.write(f"git-absorb-fixups: {message}\n")
+    sys.exit(1)
+
+
+def current_branch() -> str:
+    # `symbolic-ref` only succeeds when HEAD points *at a branch* (a ref like
+    # refs/heads/main) rather than directly at a commit. `-q` swallows the
+    # error message and just gives us a nonzero exit when HEAD is detached,
+    # so `git_try` (not `git`) turns that into a clean None instead of a
+    # crash - detached HEAD isn't a bug, it's a state we deliberately refuse
+    # to operate in, since there's no branch ref for `update-ref` to move.
+    #
+    #   $ git symbolic-ref --short -q HEAD
+    #   main
+    branch: str | None = git_try("symbolic-ref", "--short", "-q", "HEAD")
+    if branch is None:
+        die("HEAD is detached; the fixup workflow requires a branch")
+    return branch.strip()
+
+
+def commit_subject(sha: str) -> str:
+    # `%s` is exactly the commit message's first line - git's own definition
+    # of "subject" - regardless of how many lines the body has.
+    #
+    #   $ git log -1 --format=%s 839bd5a
+    #   fixup! feat(parser): library skeleton
+    return git("log", "-1", "--format=%s", sha).strip()
+
+
+def is_ancestor(ancestor: str, descendant: str) -> bool:
+    # A plumbing command that prints nothing; it only *signals* via exit code
+    # (0 = yes, 1 = no). We use it as a sanity check before trusting a
+    # fixup's remainder-as-SHA: just because a string happens to parse as a
+    # valid commit object doesn't mean it's actually part of this branch's
+    # history, and blindly recursing into an unrelated commit would silently
+    # resolve to the wrong root.
+    #
+    #   $ git merge-base --is-ancestor a4d12be 839bd5a; echo $?
+    #   0                                        # (no stdout either way)
+    result = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", ancestor, descendant],
+        capture_output=True,
+    )
+    return result.returncode == 0
+
+
+def nearest_ancestor_with_subject(sha: str, subject: str) -> str | None:
+    """First (nearest) ancestor of `sha` whose subject line equals `subject`."""
+    # `<sha>^` means "the first parent of sha" - i.e. start the walk one
+    # commit *before* sha, so sha itself is never a candidate match. Log
+    # output is newest-first by default, so the first hit is the nearest
+    # ancestor, which is what we want when a subject could plausibly repeat
+    # further back in history.
+    #
+    # \x1f (ASCII "unit separator", a real but essentially never-typed
+    # control character) is used instead of a space or colon to join %H and
+    # %s, because a commit subject can legitimately contain anything else.
+    #
+    #   $ git log --format=$'%H\x1f%s' 839bd5a^
+    #   a4d12be9.....\x1ffeat(parser): library skeleton
+    #   8e95b83a.....\x1finitial commit
+    #
+    # (shown here as literal "\x1f" for readability; it's the one real byte
+    # 0x1F in the actual output, not a two-character escape sequence)
+    log: str | None = git_try("log", f"--format=%H{FIELD_SEP}%s", f"{sha}^")
+    if log is None:
+        return None
+
+    for line in log.splitlines():
+        commit_sha, _, commit_subject_ = line.partition(FIELD_SEP)
+        if commit_subject_ == subject:
+            return commit_sha
+
+    return None
+
+
+def find_root(sha: str, seen: set[str] | None = None) -> tuple[str, str]:
+    """
+    Chase a fixup!/squash! chain of arbitrary depth back to its true root.
+
+    `git absorb` names the fixup's target either by SHA (when the target is
+    itself a fixup) or by subject text (the common, first-level case). Either
+    way, if that target's own subject is *also* a fixup!/squash!, keep
+    walking until landing on a commit that isn't.
+    """
+    seen = seen if seen is not None else set()
+
+    # Normalize to a full 40-char SHA before touching `seen`: the same
+    # commit could otherwise be referred to by different abbreviated forms
+    # at different points in the chain, which would defeat cycle detection.
+    #
+    #   $ git rev-parse 839bd5a
+    #   839bd5a1e2f3c4d5e6f7089a0b1c2d3e4f5a6b7c
+    sha = git("rev-parse", sha).strip()
+    if sha in seen:
+        die(f"cycle detected resolving fixup chain at {sha}")
+    seen.add(sha)
+
+    subject: str = commit_subject(sha)
+    match: re.Match | None = FIXUP_PREFIX_RE.match(subject)
+    if not match:
+        return sha, subject
+
+    remainder: str = match.group(1).strip()
+
+    # `<remainder>^{commit}` is git's "peel to a commit" syntax: if remainder
+    # resolves to some object (a SHA, an abbreviated SHA, a tag...) the
+    # `^{commit}` suffix dereferences it down to a commit object, and the
+    # whole expression fails if it can't. Combined with `--verify --quiet`
+    # (fail silently with no object, instead of git's normal noisy error),
+    # this is how we test "is this fixup's remainder actually a commit
+    # reference?" without it being an error when the answer is no - it's
+    # just as often a literal subject string instead, handled by the
+    # `nearest_ancestor_with_subject` fallback just below.
+    #
+    #   # remainder = "f9652f61b1199748c374136d3f01b95e2135f02c" (absorb's
+    #   # SHA-based style, naming an existing fixup commit directly)
+    #   $ git rev-parse --verify --quiet f9652f61b1199748c374136d3f01b95e2135f02c^{commit}
+    #   f9652f61b1199748c374136d3f01b95e2135f02c
+    #
+    #   # remainder = "feat(parser): library skeleton" (a plain subject, the
+    #   # common first-level case - not a commit reference at all)
+    #   $ git rev-parse --verify --quiet 'feat(parser): library skeleton^{commit}'
+    #   (empty stdout, nonzero exit -> git_try returns None)
+    target: str | None = git_try("rev-parse", "--verify", "--quiet", f"{remainder}^{{commit}}")
+    if target is not None:
+        target = target.strip()
+        if not is_ancestor(target, sha):
+            die(f"{sha}: fixup target {target} is not an ancestor; refusing to guess")
+        return find_root(target, seen)
+
+    ancestor: str | None = nearest_ancestor_with_subject(sha, remainder)
+    if ancestor is None:
+        die(
+            f"{sha}: cannot resolve fixup target {remainder!r} - neither a "
+            "valid commit nor the subject of any ancestor"
+        )
+    return find_root(ancestor, seen)
+
+
+@dataclass
+class CommitInfo:
+    tree: str
+    parent: str
+    subject: str
+    body: str
+    author_name: str
+    author_email: str
+    author_date: str
+    committer_name: str
+    committer_email: str
+    committer_date: str
+
+
+def commit_info(sha: str) -> CommitInfo:
+    # %T/%P are the commit's *tree* and *parent* object IDs - the same two
+    # pieces of data `git commit-tree` (below) needs to recreate this commit
+    # verbatim except for the message. `--date=raw` formats %ad/%cd as
+    # "<unix-seconds> <timezone-offset>" (e.g. "1720188000 -0500"), which is
+    # not for humans - it's the exact string format GIT_AUTHOR_DATE and
+    # GIT_COMMITTER_DATE expect back, so we can round-trip a commit's
+    # timestamp without reparsing/reformatting it ourselves.
+    #
+    #   $ git log -1 --format=$'%T\x1f%P\x1f%an\x1f%ae\x1f%ad\x1f%cn\x1f%ce\x1f%cd\x1f%s\x1f%b' \
+    #         --date=raw 839bd5a
+    #   4b825dc642cb6eb9a060e54bf8d69288fbee4904\x1f a4d12be9...\x1f Kyle Cotton\x1f
+    #   kyle@example.com\x1f 1720188000 -0500\x1f Kyle Cotton\x1f kyle@example.com\x1f
+    #   1720188000 -0500\x1f fixup! feat(parser): library skeleton\x1f
+    #
+    # (line-wrapped here for readability only - the real output is one
+    # unbroken line with no spaces around "\x1f"; %b is empty for this
+    # particular commit, so it simply ends right after the final separator)
+    raw: str = git("log", "-1", f"--format={COMMIT_INFO_FORMAT}", "--date=raw", sha).rstrip("\n")
+    tree, parents, an, ae, ad, cn, ce, cd, subject, body = raw.split(FIELD_SEP, 9)
+    return CommitInfo(
+        tree=tree,
+        # %P is a space-separated list of *all* parents (2+ for a merge
+        # commit). `git absorb` only ever creates single-parent fixups, so
+        # the first (and only) entry is always what we want.
+        parent=parents.split()[0],
+        subject=subject,
+        body=body,
+        author_name=an,
+        author_email=ae,
+        author_date=ad,
+        committer_name=cn,
+        committer_email=ce,
+        committer_date=cd,
+    )
+
+
+def rebuild(info: CommitInfo, new_parent: str, new_subject: str) -> str:
+    """
+    Recreate a commit with the same tree but a corrected subject.
+
+    Preserves the original author/committer identity and dates exactly -
+    this is a pure relabeling, not a new authorial change.
+    """
+    message: str = new_subject if not info.body else f"{new_subject}\n\n{info.body}"
+    # `git commit-tree` is the plumbing primitive `git commit` itself is
+    # built on: it writes a raw commit object directly from a tree + parent +
+    # message, with no index and no working tree involved at all. That's
+    # exactly the shape of edit we need - only the message changes - so
+    # there's no reason to touch a checkout the way `git commit --amend` or
+    # an interactive rebase would.
+    #
+    # `git commit-tree` normally stamps the *current* user/time as author and
+    # committer (same as any new commit). The GIT_AUTHOR_*/GIT_COMMITTER_*
+    # env vars are git's documented override for that - setting them here is
+    # what makes this a reword of the original commit rather than a brand
+    # new authorial change credited to whoever runs this script.
+    env: dict = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": info.author_name,
+        "GIT_AUTHOR_EMAIL": info.author_email,
+        "GIT_AUTHOR_DATE": info.author_date,
+        "GIT_COMMITTER_NAME": info.committer_name,
+        "GIT_COMMITTER_EMAIL": info.committer_email,
+        "GIT_COMMITTER_DATE": info.committer_date,
+    }
+    #   $ git commit-tree 4b825dc6... -p a4d12be9... -m 'fixup! feat(parser): library skeleton'
+    #   125624c0081a55eb06f2538a7e22efc3d6c0e40d
+    #
+    # That's the entire output: the new commit's own SHA, and nothing else -
+    # this is the one line that actually creates the corrected commit.
+    return git("commit-tree", info.tree, "-p", new_parent, "-m", message, env=env).strip()
+
+
+def copy_to_clipboard(text: str) -> None:
+    if shutil.which("xclip") is None:
+        sys.stderr.write("git-absorb-fixups: xclip not found; skipping clipboard copy\n")
+        return
+
+    # `-i` tells xclip to load its stdin *into* a selection instead of
+    # printing one out. `-selection clipboard` targets X11's CLIPBOARD
+    # selection specifically - the one Ctrl+V pastes from - as opposed to
+    # the default PRIMARY selection (middle-click paste), which is xclip's
+    # default if `-selection` is omitted.
+    result = subprocess.run(["xclip", "-i", "-selection", "clipboard"], input=text, text=True)
+    if result.returncode != 0:
+        sys.stderr.write("git-absorb-fixups: failed to copy to clipboard\n")
+
+
+def report(results: list[tuple[str, str]]) -> None:
+    # `--short` abbreviates to git's *current* minimum unambiguous length for
+    # this repo (usually 7, but it grows automatically as a repo accumulates
+    # enough objects to collide) - never a hardcoded prefix length.
+    #
+    #   $ git rev-parse --short 125624c0081a55eb06f2538a7e22efc3d6c0e40d
+    #   125624c
+    short_shas: list[str] = [git("rev-parse", "--short", sha).strip() for sha, _ in results]
+
+    for short_sha, (_, root_subject) in zip(short_shas, results):
+        print(f"{short_sha}  -> {root_subject}")
+
+    clipboard_text: str = short_shas[0] if len(short_shas) == 1 else ", ".join(short_shas)
+    copy_to_clipboard(clipboard_text)
+
+
+def cli() -> ArgumentParser:
+    parser = ArgumentParser(
+        prog="git-absorb-fixups",
+        description=(
+            "Run `git absorb`, then reword every newly created fixup commit "
+            "so its subject always names the true original commit - chasing "
+            "through any number of fixup-of-fixup levels - and copy the "
+            "resulting short SHA(s) to the clipboard."
+        ),
+    )
+    # REMAINDER greedily swallows everything after the program name, without
+    # trying to interpret any of it as *this* script's own flags. That's what
+    # lets `git-absorb-fixups --force -b HEAD~5` pass `--force -b HEAD~5`
+    # straight through to `git absorb` unmodified, instead of argparse
+    # rejecting them as unrecognized arguments of the wrapper.
+    parser.add_argument(
+        "absorb_args",
+        nargs=REMAINDER,
+        metavar="ABSORB_ARGS",
+        help="arguments passed through verbatim to `git absorb`",
+    )
+    return parser
+
+
+def main() -> None:
+    args = cli().parse_args()
+
+    branch: str = current_branch()
+    pre_absorb_tip: str = git("rev-parse", "HEAD").strip()
+
+    # No `capture_output` here, deliberately: `git absorb` prints its own
+    # per-hunk progress and the reminder to run `--autosquash` when it's
+    # done, and inheriting stdio lets that reach the terminal live instead
+    # of being swallowed and re-printed (or lost) by this wrapper.
+    absorb_rc: int = subprocess.run(["git", "absorb", *args.absorb_args]).returncode
+
+    # `A..B` is git's "reachable from B but not from A" range syntax; since
+    # absorb only ever appends new commits at the tip, everything it created
+    # is exactly `pre_absorb_tip..HEAD`. `--reverse` flips the normal
+    # newest-first log order to oldest-first, which is the order we need to
+    # walk in later so parent-chaining (in the rebuild loop) lines up.
+    #
+    #   $ git rev-list --reverse a4d12be9..HEAD
+    #   839bd5a1e2f3c4d5e6f7089a0b1c2d3e4f5a6b7c
+    #   0af655f19a8b7c6d5e4f3021a0b9c8d7e6f5a4b3
+    #
+    # (one full SHA per line, oldest fixup first - here, two commits absorb
+    # created for two different hunks in a single invocation)
+    new_commits: list[str] = git("rev-list", "--reverse", f"{pre_absorb_tip}..HEAD").split()
+    pre_rewrite_tip: str = git("rev-parse", "HEAD").strip()
+
+    if absorb_rc != 0 and new_commits:
+        die(f"git absorb exited {absorb_rc} but left new commits; inspect the repo manually")
+    if not new_commits:
+        return
+
+    # Pass 1: read-only planning. If any commit can't be resolved, this dies
+    # before Pass 2 ever calls commit-tree/update-ref, so a failure never
+    # leaves history half-rewritten.
+    plan: list[tuple[str, str, str]] = []
+    for sha in new_commits:
+        _, root_subject = find_root(sha)
+        plan.append((sha, commit_subject(sha), root_subject))
+
+    # Pass 2: rebuild only what needs a corrected subject, chaining parents
+    # forward for everything after the first rewrite point.
+    results: list[tuple[str, str]] = []
+    rebuilding: bool = False
+    new_parent: str | None = None
+    for old_sha, original_subject, root_subject in plan:
+        desired_subject: str = f"fixup! {root_subject}"
+
+        if not rebuilding and original_subject == desired_subject:
+            results.append((old_sha, root_subject))
+            continue
+
+        rebuilding = True
+        info: CommitInfo = commit_info(old_sha)
+        parent: str = new_parent if new_parent is not None else info.parent
+        new_sha: str = rebuild(info, parent, desired_subject)
+        new_parent = new_sha
+        results.append((new_sha, root_subject))
+
+    if rebuilding:
+        # The three-argument form of `update-ref` is a compare-and-swap: git
+        # only moves refs/heads/<branch> to new_parent if it *currently*
+        # points at pre_rewrite_tip. If something else changed the branch
+        # tip in between (another process, a concurrent commit), this fails
+        # instead of silently overwriting it - a plain `git reset` or
+        # two-argument `update-ref` would have no such protection.
+        #
+        #   $ git update-ref refs/heads/main 0c91cd4... b8323b1...
+        #   (no output on success; nonzero exit and a stderr message if
+        #   refs/heads/main no longer points at b8323b1...)
+        git("update-ref", f"refs/heads/{branch}", new_parent, pre_rewrite_tip)
+
+    report(results)
+
+
+if __name__ == "__main__":
+    main()

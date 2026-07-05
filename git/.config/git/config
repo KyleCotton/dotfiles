@@ -11,6 +11,7 @@
 	co = checkout
 	b = branch
 	fix = !"git c --fixup=$(git-commit-select-interactive) && git-commit-copy-head"
+	fixup = !"git add --update && git-absorb-fixups"
 
 [init]
 	defaultBranch = main
