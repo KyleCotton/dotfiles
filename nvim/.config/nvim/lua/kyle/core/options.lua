@@ -1,3 +1,10 @@
+-- Disable unused remote-plugin providers (no python/ruby/perl/node plugins
+-- are used here) so `:checkhealth` doesn't warn about missing host packages.
+vim.g.loaded_python3_provider = 0
+vim.g.loaded_ruby_provider = 0
+vim.g.loaded_perl_provider = 0
+vim.g.loaded_node_provider = 0
+
 -- Set highlight on search
 vim.o.hlsearch = false
 
