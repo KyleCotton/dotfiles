@@ -5,11 +5,13 @@
 	a = add
 	c = commit --verbose
 	d = diff
-	p = push 
+	p = pull
+	P = push
 	fp = push --force-with-lease
-	P = pull
 	co = checkout
 	b = branch
+	r = rebase --interactive
+	ra = rebase --interactive --autosquash
 	fix = !"git c --fixup=$(git-commit-select-interactive) && git-commit-copy-head"
 
 [init]
