@@ -77,3 +77,19 @@ vim.api.nvim_create_autocmd('TextYankPost', {
   pattern = '*',
 })
 
+-- [[ Reload files changed on disk ]]
+-- `autoread` only takes effect when something actually triggers a check -
+-- terminal Neovim doesn't get filesystem change notifications on its own,
+-- so pair it with a `:checktime` on the events most likely to mean "I just
+-- switched back to this buffer" or "I've been idle". Buffers with unsaved
+-- local changes are never silently overwritten - Neovim warns instead.
+vim.o.autoread = true
+vim.api.nvim_create_autocmd({ 'FocusGained', 'BufEnter', 'CursorHold', 'CursorHoldI' }, {
+  group = vim.api.nvim_create_augroup('CheckTimeOnFocus', { clear = true }),
+  callback = function()
+    if vim.fn.mode() ~= 'c' then
+      vim.cmd('checktime')
+    end
+  end,
+})
+

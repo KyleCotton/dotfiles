@@ -3,7 +3,9 @@ local on_lsp_attach = function(args)
   -- LSP Operations
   vim.keymap.set("n", '<leader>lr', vim.lsp.buf.rename, { desc = '[L]SP [R]ename' })
   vim.keymap.set("n", '<leader>la', vim.lsp.buf.code_action, { desc = '[L]SP Code [A]ction' })
-  vim.keymap.set("n", '<leader>lf', vim.lsp.buf.format, { desc = '[L]SP [F]ormat' })
+  vim.keymap.set("n", '<leader>lf', function()
+    require('kyle.format').format()
+  end, { desc = '[L]SP [F]ormat' })
 
   -- LSP Workspace keymaps
   vim.keymap.set("n", '<leader>lwa', vim.lsp.buf.add_workspace_folder, { desc = '[L]SP [W]orkspace [A]dd Folder' })
@@ -47,9 +49,18 @@ return {
   'neovim/nvim-lspconfig',
   config = config,
   dependencies = {
-    -- Useful status updates for LSP to see indexing, loading, etc.
-    -- NOTE: `opts = {}` is the same as calling `require('fidget').setup({})`
-    { 'j-hui/fidget.nvim', opts = {} },
+    -- Useful status updates for LSP to see indexing, loading, etc. Also
+    -- takes over vim.notify so notifications render as a floating window
+    -- instead of cmdline messages that can stack up and trigger a
+    -- "Press ENTER to continue" prompt.
+    {
+      'j-hui/fidget.nvim',
+      opts = {
+        notification = {
+          override_vim_notify = true,
+        },
+      },
+    },
   },
 }
 
