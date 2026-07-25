@@ -1,17 +1,19 @@
+local parsers = { 'c', 'cpp', 'lua', 'python', 'rust', 'vimdoc', 'vim', 'bash', 'markdown', 'markdown_inline' }
+
 return {
   'nvim-treesitter/nvim-treesitter',
+  branch = 'main',
+  lazy = false,
   build = ':TSUpdate',
-  config = function ()
-    require("nvim-treesitter.install").prefer_git = true
-    require('nvim-treesitter.configs').setup {
-      ensure_installed = { 'c', 'cpp', 'lua', 'python', 'rust', 'vimdoc', 'vim', 'bash' },
+  config = function()
+    require('nvim-treesitter').setup()
+    require('nvim-treesitter').install(parsers)
 
-      -- don't automatically install as this could break things when I'm in the
-      -- middle of working
-      auto_install = false,
-
-      highlight = { enable = true },
-      indent = { enable = true },
-    }
-  end
+    vim.api.nvim_create_autocmd('FileType', {
+      callback = function()
+        pcall(vim.treesitter.start)
+        pcall(function() vim.bo.indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()" end)
+      end,
+    })
+  end,
 }
