@@ -33,6 +33,11 @@ local config = function()
     callback = on_lsp_attach,
   })
 
+  -- Advertise blink.cmp's extended capabilities to every LSP server.
+  vim.lsp.config('*', {
+    capabilities = require('blink.cmp').get_lsp_capabilities(),
+  })
+
   -- Initialize each of the LSP servers.
   vim.lsp.enable({ 'pyright', 'rust_analyzer', 'clangd' })
 end
