@@ -125,3 +125,11 @@ if [ -d "$NVM_DIR" ]; then
     [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"  # This loads nvm
     [ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"  # This loads nvm bash_completion
 fi
+
+# Direnv
+#
+# Automatically load/unload environment variables based on the current directory's `.envrc` file.
+# Guarded since not every machine these dotfiles run on has direnv installed.
+if [ -x "$(command -v direnv)" ]; then
+    eval "$(direnv hook bash)"
+fi
