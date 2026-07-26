@@ -75,6 +75,7 @@ alias ll='ls -alF --color=auto'
 alias l='ls -CF --color=auto'
 alias g='git'
 alias n='nvim'
+alias x='cargo xtask'
 
 # Key Bindings
 #
