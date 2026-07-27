@@ -13,16 +13,24 @@ local on_lsp_attach = function(args)
   vim.keymap.set("n", '<leader>lwl', function()
     print(vim.inspect(vim.lsp.buf.list_workspace_folders()))
   end, { desc = '[L]SP [W]orkspace [L]ist Folders' })
-  vim.keymap.set("n", 'gd', require('telescope.builtin').lsp_definitions, { desc = '[G]oto [D]efinition' })
-  vim.keymap.set("n", 'gr', require('telescope.builtin').lsp_references, { desc = '[G]oto [R]eferences' })
-  vim.keymap.set("n", 'gI', require('telescope.builtin').lsp_implementations, { desc = '[G]oto [I]mplementation' })
+  vim.keymap.set("n", 'grd', require('telescope.builtin').lsp_definitions, { desc = '[G]oto [D]efinition' })
+  vim.keymap.set("n", 'grr', require('telescope.builtin').lsp_references, { desc = '[G]oto [R]eferences' })
+  vim.keymap.set("n", 'gri', require('telescope.builtin').lsp_implementations, { desc = '[G]oto [I]mplementation' })
+  vim.keymap.set("n", 'grt', require('telescope.builtin').lsp_type_definitions, { desc = '[G]oto [T]ype Definition' })
+  vim.keymap.set("n", 'gO', require('telescope.builtin').lsp_document_symbols, { desc = 'Document Symbols' })
   vim.keymap.set("n", 'gD', vim.lsp.buf.declaration, { desc = '[G]oto [D]eclaration' })
   vim.keymap.set("n", 'K', vim.lsp.buf.hover, { desc = 'Hover Documentation' })
   vim.keymap.set("i", '<C-k>', vim.lsp.buf.signature_help, { desc = 'Signature Documentation' })
 
   -- Diagnostic keymaps
-  vim.keymap.set('n', '[d', vim.diagnostic.goto_prev, { desc = 'Go to previous diagnostic message' })
-  vim.keymap.set('n', ']d', vim.diagnostic.goto_next, { desc = 'Go to next diagnostic message' })
+  vim.keymap.set('n', '[d', function() vim.diagnostic.jump({ count = -vim.v.count1 }) end,
+    { desc = 'Go to previous diagnostic message' })
+  vim.keymap.set('n', ']d', function() vim.diagnostic.jump({ count = vim.v.count1 }) end,
+    { desc = 'Go to next diagnostic message' })
+  vim.keymap.set('n', '[D', function() vim.diagnostic.jump({ count = -math.huge, wrap = false }) end,
+    { desc = 'Go to first diagnostic message' })
+  vim.keymap.set('n', ']D', function() vim.diagnostic.jump({ count = math.huge, wrap = false }) end,
+    { desc = 'Go to last diagnostic message' })
   vim.keymap.set('n', '<leader>le', vim.diagnostic.open_float,
     { desc = '[L]SP Open floating diagnostic [E]rror message' })
 end
