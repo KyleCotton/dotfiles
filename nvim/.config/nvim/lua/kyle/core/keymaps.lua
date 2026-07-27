@@ -24,9 +24,6 @@ vim.keymap.set({"", "!"}, "<Down>", "", {})
 vim.keymap.set('n', 'k', "v:count == 0 ? 'gk' : 'k'", { expr = true, silent = true })
 vim.keymap.set('n', 'j', "v:count == 0 ? 'gj' : 'j'", { expr = true, silent = true })
 
--- Bring up `netrw` with a single keybinding.
-vim.keymap.set("n", "<leader>pv", vim.cmd.Ex)
-
 -- Reload buffers from disk and save all.
 local reload_and_save = function()
    vim.cmd("checktime")
