@@ -1,4 +1,7 @@
-local parsers = { 'c', 'cpp', 'lua', 'python', 'rust', 'vimdoc', 'vim', 'bash', 'markdown', 'markdown_inline' }
+local parsers = {
+  'c', 'cpp', 'lua', 'python', 'rust', 'vimdoc', 'vim', 'bash', 'markdown', 'markdown_inline',
+  'typescript', 'tsx', 'javascript',
+}
 
 return {
   'nvim-treesitter/nvim-treesitter',

@@ -49,7 +49,7 @@ local config = function()
   })
 
   -- Initialize each of the LSP servers.
-  vim.lsp.enable({ 'pyright', 'rust_analyzer', 'clangd' })
+  vim.lsp.enable({ 'pyright', 'rust_analyzer', 'clangd', 'ts_ls' })
 end
 
 

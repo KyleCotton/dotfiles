@@ -24,6 +24,14 @@ return {
     formatters_by_ft = {
       rust = { 'rustfmt' },
       python = { 'ruff_all' },
+      -- eslint_d fixes lint violations first, then prettierd formats style -
+      -- same fix-then-format order as ruff_all above, just as two separate
+      -- steps since eslint --fix and prettier don't compose into one pipe
+      -- the way ruff's check+format do.
+      javascript = { 'eslint_d', 'prettierd' },
+      javascriptreact = { 'eslint_d', 'prettierd' },
+      typescript = { 'eslint_d', 'prettierd' },
+      typescriptreact = { 'eslint_d', 'prettierd' },
     },
     -- Handles every filetype above; xtask projects are skipped here (their
     -- BufWritePre run is harmless but redundant) and handled for real by

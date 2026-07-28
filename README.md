@@ -58,3 +58,14 @@ unzip JetBrainsMono.zip && rm JetBrainsMono.zip
 # Update the fonts.
 fc-cache -fv
 ```
+
+## Language Servers & Formatters
+
+Installing required tooling:
+
+```bash
+rustup component add rust-analyzer rustfmt
+pipx install pyright
+pipx install ruff
+npm install -g typescript-language-server @fsouza/prettierd eslint_d
+```
