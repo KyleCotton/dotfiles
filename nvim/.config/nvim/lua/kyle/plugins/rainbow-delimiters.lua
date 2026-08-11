@@ -1,13 +1,13 @@
--- Muted depth palette for rainbow-delimiters.nvim, using modus_vivendi's
--- desaturated "_faint" foreground variants.
+-- Vivid depth palette for rainbow-delimiters.nvim, using modus_vivendi's
+-- plain saturated foreground variants.
 local rainbow_colors = {
-  '#ff9580', -- red_faint
-  '#d2b580', -- yellow_faint
-  '#82b0ec', -- blue_faint
-  '#c0965b', -- gold
-  '#88ca9f', -- green_faint
-  '#caa6df', -- magenta_faint
-  '#9ac8e0', -- cyan_faint
+  '#ff5f59', -- red
+  '#d0bc00', -- yellow
+  '#2fafff', -- blue
+  '#db7b5f', -- rust (orange)
+  '#44bc44', -- green
+  '#b6a0ff', -- magenta_cooler (violet)
+  '#00d3d0', -- cyan
 }
 
 return {
