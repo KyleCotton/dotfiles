@@ -10,6 +10,33 @@ local diffview_toggle = function()
   end
 end
 
+-- `diff_buf_win_enter` hook: appends the commit's subject line to the
+-- OURS/THEIRS/BASE winbar labels in the merge tool (which otherwise only
+-- show the short hash + ref names), so there's no need to `git log` it.
+local function annotate_merge_pane_winbar(_, winid, ctx)
+  -- Only the OURS ("a"), THEIRS ("c"), and BASE ("d") panes are tied to a
+  -- specific commit; LOCAL ("b") is the working tree, skip it.
+  if ctx.symbol ~= 'a' and ctx.symbol ~= 'c' and ctx.symbol ~= 'd' then
+    return
+  end
+
+  local winbar = vim.wo[winid].winbar
+  if not winbar or winbar:find(': ', 1, true) then
+    -- No label to annotate, or already annotated on a previous entry.
+    return
+  end
+
+  local hash = winbar:match('%x%x%x%x%x%x%x%x%x%x')
+  if not hash then
+    return
+  end
+
+  local subject = vim.fn.system({ 'git', 'log', '-1', '--format=%s', hash }):gsub('\n$', '')
+  if vim.v.shell_error == 0 and subject ~= '' then
+    vim.wo[winid].winbar = winbar .. ': ' .. subject
+  end
+end
+
 return {
   "sindrets/diffview.nvim",
   config = function()
@@ -33,6 +60,9 @@ return {
         file_history_panel = {
           { 'n', '<cr>', actions.focus_entry, { desc = 'Open the diff for the selected entry and focus it' } },
         },
+      },
+      hooks = {
+        diff_buf_win_enter = annotate_merge_pane_winbar,
       },
       enhanced_diff_hl = {
         a = {
