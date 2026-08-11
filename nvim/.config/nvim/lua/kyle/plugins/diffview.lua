@@ -13,14 +13,26 @@ end
 return {
   "sindrets/diffview.nvim",
   config = function()
+    local actions = require 'diffview.actions'
+
     require('diffview').setup {
       use_icons = false,
 
       -- When resolving merge conflicts use the horizontal view.
-      view = { 
+      view = {
         merge_tool = {
           layout = "diff3_mixed"
         }
+      },
+      keymaps = {
+        -- <CR> opens the entry under the cursor AND focuses its diff,
+        -- instead of the default preview-without-leaving-the-panel behavior.
+        file_panel = {
+          { 'n', '<cr>', actions.focus_entry, { desc = 'Open the diff for the selected entry and focus it' } },
+        },
+        file_history_panel = {
+          { 'n', '<cr>', actions.focus_entry, { desc = 'Open the diff for the selected entry and focus it' } },
+        },
       },
       enhanced_diff_hl = {
         a = {
