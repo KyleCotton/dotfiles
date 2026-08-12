@@ -3,6 +3,7 @@ return {
   'folke/which-key.nvim',
   opts = {
     spec = {
+      { '<leader>a', group = '[A]I' },
       { '<leader>g', group = '[G]it' },
       { '<leader>s', group = '[S]earch' },
       { '<leader>f', group = '[F]ind' },
